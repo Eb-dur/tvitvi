@@ -34,6 +34,7 @@ typedef enum {
 typedef enum {
   FRAME_TYPE_TEXT,
   FRAME_TYPE_CHOICE,
+  FRAME_TYPE_PROGRESS_BAR,
   FRAME_TYPE_AMOUNT,
 } tvi_frame_type;
 
@@ -228,7 +229,7 @@ void _tvi_free_frame_choice(tvi_frame *frame) {
   free(data);
 }
 
-static void _tvi_key_frame_choice(tvi_terminal *info, tvi_frame *frame,
+void _tvi_key_frame_choice(tvi_terminal *info, tvi_frame *frame,
                                   tvi_key_response key) {
   struct tvi_frame_choice_data *data =
       (struct tvi_frame_choice_data *)frame->frame_data;
@@ -246,10 +247,35 @@ static void _tvi_key_frame_choice(tvi_terminal *info, tvi_frame *frame,
   info->dirty = true;
 }
 
-DrawingFunction DRAWING_FUNCTIONS[FRAME_TYPE_AMOUNT] = {_tvi_draw_frame_text,
-                                                        _tvi_draw_frame_choice};
+void _tvi_draw_frame_progress(tvi_terminal *info, tvi_frame *frame) {
+    constexpr int GRAPHICAL_CHARS = 7; // "[] 100%"
+    static const char *PARTIAL[] = {"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
+
+    int to_fill = (int)frame->width - GRAPHICAL_CHARS;
+    if (to_fill < 1 || frame->height == 0) return;
+
+    float progress = *(float *)frame->frame_data;
+    int eighths = progress * to_fill * 8 / 100;
+    int whole_blocks = eighths / 8;
+    int rest = eighths % 8;
+    int empty = to_fill - whole_blocks - (rest > 0);
+
+    tvi_buffer *out = &info->writer_buffer;
+    tvi_buffer_appendf(out, ESC "[%u;%uH[", frame->placement_y + 1, frame->placement_x + 1);
+    for (int i = 0; i < whole_blocks; ++i) tvi_buffer_appendf(out, "█");
+    tvi_buffer_appendf(out, "%s", PARTIAL[rest]);
+    tvi_buffer_append_repeat(out, ' ', empty);
+    tvi_buffer_appendf(out, "] %3d%%", (int)progress);
+}
+
+void _tvi_free_frame_progress(tvi_frame *frame){
+    free((float*)frame->frame_data);
+}
+
+DrawingFunction DRAWING_FUNCTIONS[FRAME_TYPE_AMOUNT] = {
+    _tvi_draw_frame_text, _tvi_draw_frame_choice, _tvi_draw_frame_progress};
 MemClearFunction DELETING_FUNCTIONS[FRAME_TYPE_AMOUNT] = {
-    _tvi_free_frame_text, _tvi_free_frame_choice};
+    _tvi_free_frame_text, _tvi_free_frame_choice, _tvi_free_frame_progress};
 KeyFunction KEY_FUNCTIONS[FRAME_TYPE_AMOUNT] = {[FRAME_TYPE_CHOICE] =
                                                     _tvi_key_frame_choice};
 
@@ -455,6 +481,35 @@ bool tvi_set_text(tvi_terminal *info, tvi_id id, char const *new_text) {
     return false;
   free(frame->frame_data);
   frame->frame_data = text;
+  info->dirty = true;
+  return true;
+}
+
+tvi_id tvi_create_progress(tvi_terminal *info) {
+  float *progress = malloc(sizeof(*progress));
+  if (!progress)
+    return 0;
+  *progress = 0;
+
+  tvi_frame *frame = _tvi_new_frame(info, FRAME_TYPE_PROGRESS_BAR);
+  if (!frame) {
+    free(progress);
+    return 0;
+  }
+  frame->frame_data = progress;
+  return frame->id;
+}
+
+bool tvi_set_progress(tvi_terminal *info, tvi_id id, float percent) {
+  tvi_frame *frame = _tvi_find(info, id);
+  if (!frame || frame->frame_type != FRAME_TYPE_PROGRESS_BAR)
+    return false;
+
+  if (!(percent > 0))
+    percent = 0;
+  if (percent > 100)
+    percent = 100;
+  *(float *)frame->frame_data = percent;
   info->dirty = true;
   return true;
 }
